@@ -1,0 +1,500 @@
+PROJECT MAPPING AND DIAGNOSTIC SUMMARY
+======================================
+
+1. SUMMARY OF EVERYTHING WE HAVE TRIED
+--------------------------------------
+The goal was to establish a high-speed Wi-Fi Channel State Information (CSI) link where Board #2 (Transmitter) blindly sends packets, and Board #1 (Receiver) captures the CSI hardware data and dumps it over USB Serial to a Python parser.
+
+What we tried and fixed:
+- Built the foundational ESP-IDF CSI dumper code and python parser.
+- Fixed an endianness issue in the Python parser ('CSPE' vs 'EPSC' magic word).
+- Enabled Wi-Fi promiscuous mode so the receiver could hear packets meant for other MAC addresses.
+- Fixed a UART buffer configuration bug where the TX buffer size was accidentally given as the RX argument (resulting in 0 TX buffer and silent failure).
+- Discovered that the ESP32 Bootloader's default text logs were interleaving with our binary data stream, causing the Python parser to receive "garbage" and fail to sync with the 'EPSC' magic word.
+- Attempted to silence the bootloader logs via `sdkconfig` to create a pure binary data pipe on UART0.
+- When console logs were fully disabled, the ESP-IDF skipped mapping the UART 0 pins entirely, resulting in complete hardware silence. We attempted to explicitly map the pins (UART TX=1, RX=3) in code.
+- Experienced build environment failures (`espidf.constraints.v5.5.txt` missing) when tweaking `sdkconfig`.
+- Attempted to adjust Baud Rates back and forth from 115,200 (for debugging logs) to 921,600 and 2,000,000 (to support the massive 100 packets/sec CSI throughput).
+- Identified that the receiver remains silent mainly because the CSI hardware callback only fires when physical Wi-Fi packets hit the antenna.
+
+Current State:
+You provided a highly optimized, hardened `main.c` implementation that elegantly separates the text console logs onto UART0 and the binary CSI stream onto a dedicated high-speed UART (UART1). However, since we were debugging over a single USB cable connected to UART0, we halted before fully integrating this new structure.
+
+======================================
+
+2. ALL FILES USED & FULL CODE
+--------------------------------------
+
+--------------------------------------
+FILE: d:\espidfcode\main\main.c
+TITLE: Receiver Firmware (Main Application)
+EXPLANATION: This is the code running on the ESP32 connected to your PC. It initializes Wi-Fi in promiscuous mode, configures the CSI hardware to capture subcarrier data, and pushes that data into a FreeRTOS queue. A dedicated task then flushes that queue out over the UART serial port to your computer.
+--------------------------------------
+/* SPDX-License-Identifier: MIT
+ *
+ * Optimized CSI -> USB serial binary dumper for ESP32 (ESP-IDF)
+ *
+ * Enhancements:
+ * - Static buffer pool to avoid heap allocation in callback
+ * - Channel hopping to capture across the spectrum
+ * - High-speed UART (2,000,000 baud) with large buffers
+ * - Task affinity for maximum performance
+ */
+
+#include <stdio.h>
+#include <string.h>
+#include <stdlib.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "freertos/queue.h"
+#include "freertos/semphr.h"
+
+#include "nvs_flash.h"
+#include "esp_event.h"
+#include "esp_log.h"
+#include "esp_wifi.h"
+#include "esp_netif.h"
+#include "esp_system.h"
+#include "esp_cpu.h"
+
+#include "driver/uart.h"
+
+static const char *TAG = "csi_usb_dump";
+
+#define UART_PORT_NUM      UART_NUM_0
+#define UART_BAUD_RATE     2000000      // Ultra high-speed for massive CSI data stream
+#define UART_TX_BUF_SIZE   (32 * 1024) // Large buffer to prevent blocking
+#define UART_QUEUE_LEN     128
+
+#define MAGIC_WORD_0       'E'
+#define MAGIC_WORD_1       'P'
+#define MAGIC_WORD_2       'S'
+#define MAGIC_WORD_3       'C'
+#define MAX_CSI_LEN        1024         // Plenty for 128 subcarriers
+#define PACKET_POOL_SIZE   32           // Number of pre-allocated packets
+
+typedef struct {
+    uint8_t magic[4];           // "EPSC" in fixed order
+    uint16_t payload_len;
+    uint8_t mac[6];
+    uint8_t first_word_invalid;
+    uint8_t channel;            // Current Wi-Fi channel
+    uint8_t payload[MAX_CSI_LEN];
+} __attribute__((packed)) csi_packet_t;
+
+// Buffer pool management
+static csi_packet_t s_packet_pool[PACKET_POOL_SIZE];
+static uint8_t s_pool_busy[PACKET_POOL_SIZE] = {0};
+static SemaphoreHandle_t s_pool_mux = NULL;
+static uint8_t s_current_channel = 1; // Track current channel
+
+static QueueHandle_t s_write_queue = NULL;
+
+// Find a free buffer from the pool
+static csi_packet_t *get_free_packet() {
+    if (!s_pool_mux) return NULL;
+    csi_packet_t *pkt = NULL;
+    if (xSemaphoreTake(s_pool_mux, 0) == pdTRUE) {
+        for (int i = 0; i < PACKET_POOL_SIZE; i++) {
+            if (s_pool_busy[i] == 0) {
+                s_pool_busy[i] = 1;
+                pkt = &s_packet_pool[i];
+                break;
+            }
+        }
+        xSemaphoreGive(s_pool_mux);
+    }
+    return pkt;
+}
+
+// Return buffer to the pool
+static void release_packet(csi_packet_t *pkt) {
+    if (!s_pool_mux || !pkt) return;
+    int idx = pkt - s_packet_pool;
+    if (idx >= 0 && idx < PACKET_POOL_SIZE) {
+        if (xSemaphoreTake(s_pool_mux, portMAX_DELAY) == pdTRUE) {
+            s_pool_busy[idx] = 0;
+            xSemaphoreGive(s_pool_mux);
+        }
+    }
+}
+
+// Writer task: Pin to Core 1
+static void uart_writer_task(void *arg)
+{
+    while (1) {
+        csi_packet_t *pkt;
+        if (xQueueReceive(s_write_queue, &pkt, portMAX_DELAY) == pdTRUE) {
+            size_t total = 14 + pkt->payload_len; // Header(14) + len
+            uart_write_bytes(UART_PORT_NUM, (const char *)pkt, total);
+            release_packet(pkt);
+        }
+    }
+}
+
+// CSI callback
+static void wifi_csi_rx_cb(void *ctx, wifi_csi_info_t *info)
+{
+    if (!info || !info->buf || info->len == 0 || info->len > MAX_CSI_LEN) return;
+
+    csi_packet_t *pkt = get_free_packet();
+    if (!pkt) return;
+
+    pkt->magic[0] = MAGIC_WORD_0;
+    pkt->magic[1] = MAGIC_WORD_1;
+    pkt->magic[2] = MAGIC_WORD_2;
+    pkt->magic[3] = MAGIC_WORD_3;
+    pkt->payload_len = info->len;
+    memcpy(pkt->mac, info->mac, 6);
+    pkt->first_word_invalid = info->first_word_invalid ? 1 : 0;
+    pkt->channel = s_current_channel;
+    memcpy(pkt->payload, info->buf, info->len);
+
+    if (xQueueSend(s_write_queue, &pkt, 0) != pdTRUE) {
+        release_packet(pkt);
+    }
+
+    static int s_count = 0;
+    if (++s_count % 100 == 0) {
+        ESP_LOGI(TAG, "CSI Received (Total: %d)", s_count);
+    }
+}
+
+// Channel hopping task: Pin to Core 0 (along with Wi-Fi)
+static void channel_hopping_task(void *arg)
+{
+    // Pin to Channel 6 for stable link with transmitter
+    s_current_channel = 6;
+    ESP_LOGI(TAG, "Locked to channel %d", s_current_channel);
+    esp_wifi_set_channel(s_current_channel, WIFI_SECOND_CHAN_NONE);
+    while (1) {
+        vTaskDelay(pdMS_TO_TICKS(5000));
+        // Force a heartbeat directly to UART to show we are alive even if CSI is silent
+        const char *hb = "ALIVE\n";
+        uart_write_bytes(UART_PORT_NUM, hb, 6);
+    }
+}
+
+static void wifi_init_sta_for_csi(void)
+{
+    ESP_ERROR_CHECK(esp_netif_init());
+    ESP_ERROR_CHECK(esp_event_loop_create_default());
+
+    wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
+    ESP_ERROR_CHECK(esp_wifi_init(&cfg));
+    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
+    ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
+    ESP_ERROR_CHECK(esp_wifi_start());
+    
+    // Promiscuous mode MUST be enabled AFTER wifi_start
+    ESP_ERROR_CHECK(esp_wifi_set_promiscuous(true));
+}
+
+static void wifi_csi_init_and_enable(void)
+{
+    wifi_csi_config_t csi_cfg = {
+        .lltf_en = true,
+        .htltf_en = true,
+        .stbc_htltf2_en = true,
+        .ltf_merge_en = true,
+        .channel_filter_en = true,
+        .manu_scale = false,
+        .shift = false,
+    };
+    ESP_ERROR_CHECK(esp_wifi_set_csi_config(&csi_cfg));
+    ESP_ERROR_CHECK(esp_wifi_set_csi_rx_cb(wifi_csi_rx_cb, NULL));
+    ESP_ERROR_CHECK(esp_wifi_set_csi(true));
+}
+
+void app_main(void)
+{
+    // Silence ALL logging to prevent text from polluting the binary CSI stream on UART0
+    esp_log_level_set("*", ESP_LOG_NONE);
+
+    esp_err_t ret = nvs_flash_init();
+    if (ret == ESP_ERR_NVS_NO_FREE_PAGES || ret == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        ESP_ERROR_CHECK(nvs_flash_erase());
+        ret = nvs_flash_init();
+    }
+    ESP_ERROR_CHECK(ret);
+
+    // Pool Setup
+    s_pool_mux = xSemaphoreCreateMutex();
+
+    // --- UART Setup (fixed: arg order is rx_size, tx_size) ---
+    uart_config_t uart_conf = {
+        .baud_rate = UART_BAUD_RATE,
+        .data_bits = UART_DATA_8_BITS,
+        .parity = UART_PARITY_DISABLE,
+        .stop_bits = UART_STOP_BITS_1,
+        .flow_ctrl = UART_HW_FLOWCTRL_DISABLE,
+        .source_clk = UART_SCLK_APB,
+    };
+
+    // IMPORTANT: order is (uart_num, rx_buf_size, tx_buf_size, queue_len, queue_handle, intr_flags)
+    // Adding 256 byte RX buffer just to keep the UART engine happy
+    ESP_ERROR_CHECK(uart_driver_install(UART_PORT_NUM, 256, UART_TX_BUF_SIZE, 0, NULL, 0));
+    ESP_ERROR_CHECK(uart_param_config(UART_PORT_NUM, &uart_conf));
+    ESP_ERROR_CHECK(uart_set_pin(UART_PORT_NUM, 1, 3, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE));
+
+    // Send a boot banner to verify UART is functional
+    const char *banner = "CSI DUMPER BOOTED @ 2M BAUD\r\n";
+    uart_write_bytes(UART_PORT_NUM, banner, strlen(banner));
+
+    s_write_queue = xQueueCreate(UART_QUEUE_LEN, sizeof(csi_packet_t *));
+    if (!s_write_queue) {
+        ESP_LOGE(TAG, "Write queue NULL — out of memory!");
+    }
+    
+    // Task Assignment
+    // Core 1 handles UART writing to not interfere with Wi-Fi core
+    xTaskCreatePinnedToCore(uart_writer_task, "uart_writer", 4096, NULL, 10, NULL, 1);
+    
+    wifi_init_sta_for_csi();
+    wifi_csi_init_and_enable();
+
+    // Channel hopping on Core 0
+    xTaskCreatePinnedToCore(channel_hopping_task, "hopping", 2048, NULL, 5, NULL, 0);
+
+    ESP_LOGI(TAG, "Optimized CSI dumper ready");
+}
+
+
+--------------------------------------
+FILE: d:\espidfcode\csi_parser.py
+TITLE: Host-Side Python Parser
+EXPLANATION: This script runs on your Windows PC. It listens to the COM port, scans the incoming byte stream for the 'EPSC' magic word, extracts the length and metadata, and decodes the subsequent binary values into signed integers (Real/Imaginary pairs). It then appends this to `csi_data.csv`.
+--------------------------------------
+import serial
+import struct
+import time
+import csv
+import os
+
+# --- CONFIGURATION ---
+PORT = 'COM13'          # Match your ESP32 port
+BAUD = 2000000         # High-speed for maximum throughput
+MAGIC = b'EPSC'         # MAGIC_WORD 0x45505343 ("EPSC")
+OUTPUT_FILE = "csi_data.csv"
+
+def parse_csi():
+    print(f"Connecting to {PORT} at {BAUD} baud...")
+    try:
+        # Open serial port with a large read buffer
+        ser = serial.Serial(PORT, BAUD, timeout=1)
+        ser.set_buffer_size(rx_size=1024*1024) # 1MB RX buffer
+    except Exception as e:
+        print(f"Error: Could not open port {PORT}. {e}")
+        return
+
+    print(f"Syncing... searching for magic word '{MAGIC.decode()}'")
+    
+    # Debug: show any initial bytes arriving (boot banner, logs, etc.)
+    time.sleep(0.5)
+    if ser.in_waiting:
+        print("DEBUG: initial bytes:", ser.read(min(ser.in_waiting, 64)).hex(' '))
+        ser.reset_input_buffer()
+    else:
+        print("DEBUG: no initial bytes available")
+    
+    last_sync_check = time.time()
+    
+    # Prepare CSV file
+    file_exists = os.path.isfile(OUTPUT_FILE)
+    csv_file = open(OUTPUT_FILE, 'a', newline='')
+    writer = csv.writer(csv_file)
+    
+    packet_count = 0
+    start_time = time.time()
+
+    try:
+        while True:
+            # Check for data
+            if ser.in_waiting == 0:
+                if time.time() - last_sync_check > 5:
+                    print("... still searching (no data on COM port).")
+                    last_sync_check = time.time()
+                time.sleep(0.1)
+                continue
+            
+            # If we HAVE data but haven't synced for 5+ seconds, dump a sample
+            if time.time() - last_sync_check > 5:
+                raw_sample = ser.read(min(ser.in_waiting, 10))
+                print(f"DEBUG: Data is arriving but no 'EPSC' found. Raw sample: {raw_sample.hex(' ')}")
+                last_sync_check = time.time()
+
+            # Look for Magic Word
+            if ser.read(1) == b'E':
+                if ser.read(3) == b'PSC':
+                    # 1. Read Header (10 bytes) - Added 1 byte for channel
+                    # uint16_t payload_len (2)
+                    # uint8_t mac[6] (6)
+                    # uint8_t first_word_invalid (1)
+                    # uint8_t channel (1)
+                    header_raw = ser.read(10)
+                    if len(header_raw) < 10:
+                        continue
+                    
+                    payload_len, m0, m1, m2, m3, m4, m5, invalid, channel = struct.unpack('<HBBBBBBBB', header_raw)
+                    mac_str = f"{m0:02x}:{m1:02x}:{m2:02x}:{m3:02x}:{m4:02x}:{m5:02x}"
+
+                    
+                    # 2. Read Payload (csi_data)
+                    payload_raw = ser.read(payload_len)
+                    if len(payload_raw) < payload_len:
+                        continue
+                    
+                    # 3. Parse CSI Data (int8_t pairs: Real, Imaginary)
+                    # Each subcarrier has 2 bytes (I, Q)
+                    csi_values = []
+                    for i in range(0, len(payload_raw), 2):
+                        if i + 1 < len(payload_raw):
+                            # Interpret as signed 8-bit integers
+                            real = struct.unpack('b', payload_raw[i:i+1])[0]
+                            imag = struct.unpack('b', payload_raw[i+1:i+2])[0]
+                            csi_values.extend([real, imag])
+                    
+                    # 4. Save to CSV
+                    timestamp = time.time()
+                    row = [timestamp, mac_str, invalid, channel, payload_len // 2] + csi_values
+                    
+                    # Write header if new file
+                    if packet_count == 0 and not file_exists:
+                        header_row = ["Timestamp", "MAC", "InvalidFlag", "Channel", "SubcarrierCount"]
+                        for j in range(payload_len // 2):
+                            header_row.extend([f"SC{j}_Real", f"SC{j}_Imag"])
+                        writer.writerow(header_row)
+                        file_exists = True
+
+                    writer.writerow(row)
+                    packet_count += 1
+                    
+                    # Print stats periodically
+                    if packet_count % 50 == 0:
+                        elapsed = time.time() - start_time
+                        rate = packet_count / elapsed if elapsed > 0 else 0
+                        print(f"[{packet_count}] Pkts | Rate: {rate:.2f} pkts/s | Last MAC: {mac_str} | SCs: {payload_len//2}")
+                        csv_file.flush() # Ensure data is written to disk
+
+    except KeyboardInterrupt:
+        print("\nStopping capture...")
+    finally:
+        csv_file.close()
+        ser.close()
+        print(f"Done. {packet_count} packets saved to {OUTPUT_FILE}")
+
+if __name__ == "__main__":
+    # Check if pyserial is installed
+    try:
+        import serial
+    except ImportError:
+        print("Error: 'pyserial' not found. Please run: pip install pyserial")
+    else:
+        parse_csi()
+
+
+--------------------------------------
+FILE: d:\espidfcode\transmitter_project\main\main.c
+TITLE: Transmitter Firmware (Ping Blaster)
+EXPLANATION: This is the code for the second ESP32. It initializes Wi-Fi and blindly blasts raw 802.11 broadcast frames on Channel 6 at a rate of 100 packets per second. It acts as the "mouth" so the receiver's CSI hardware has continuous radio waves to measure.
+--------------------------------------
+#include <stdio.h>
+#include <string.h>
+#include <stdlib.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "esp_wifi.h"
+#include "esp_event.h"
+#include "esp_log.h"
+#include "nvs_flash.h"
+#include "esp_netif.h"
+
+static const char *TAG = "csi_tx";
+
+// Broadcast packet payload
+static const uint8_t raw_pkt_header[] = {
+    0x08, 0x00, 0x00, 0x00,                         // Frame Control, Duration
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff,             // Destination (Broadcast)
+    0x22, 0x22, 0x22, 0x22, 0x22, 0x22,             // Source (Arbitrary)
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff,             // BSSID
+    0x00, 0x00                                      // Sequence Control
+};
+
+static void transmitter_task(void *pvParameters) {
+    uint8_t pkt[128];
+    memset(pkt, 0, sizeof(pkt));
+    memcpy(pkt, raw_pkt_header, sizeof(raw_pkt_header));
+
+    while (1) {
+        // Stable test on Channel 6
+        uint8_t target_channel = 6; 
+        ESP_LOGI(TAG, "Sending on channel %d", target_channel);
+        esp_wifi_set_channel(target_channel, WIFI_SECOND_CHAN_NONE);
+        
+        for (int i = 0; i < 100; i++) { // Send 100 packets per channel
+            esp_wifi_80211_tx(WIFI_IF_STA, pkt, sizeof(pkt), true);
+            vTaskDelay(pdMS_TO_TICKS(10)); // 100Hz packet rate
+        }
+    }
+}
+
+void app_main(void) {
+    // Explicitly set log baud rate or just ensure logs don't interfere
+    // Note: transmitter_project doesn't have UART_BAUD_RATE defined yet
+    // because it uses the default (115200) for logging.
+
+    // NVS init
+    esp_err_t ret = nvs_flash_init();
+    if (ret == ESP_ERR_NVS_NO_FREE_PAGES || ret == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        ESP_ERROR_CHECK(nvs_flash_erase());
+        ret = nvs_flash_init();
+    }
+    ESP_ERROR_CHECK(ret);
+
+    // Wi-Fi init
+    ESP_ERROR_CHECK(esp_netif_init());
+    ESP_ERROR_CHECK(esp_event_loop_create_default());
+    wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
+    ESP_ERROR_CHECK(esp_wifi_init(&cfg));
+    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
+    ESP_ERROR_CHECK(esp_wifi_start());
+
+    // Start Transmitter
+    xTaskCreate(transmitter_task, "tx_task", 4096, NULL, 5, NULL);
+}
+
+
+--------------------------------------
+FILE: d:\espidfcode\CMakeLists.txt
+TITLE: Receiver Root CMake File
+EXPLANATION: Declares the ESP-IDF project for the receiver component.
+--------------------------------------
+cmake_minimum_required(VERSION 3.16)
+include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+project(esp32_csi_usb)
+
+--------------------------------------
+FILE: d:\espidfcode\main\CMakeLists.txt
+TITLE: Receiver Component CMake File
+EXPLANATION: Registers the main.c file for compilation within the receiver project.
+--------------------------------------
+idf_component_register(SRCS "main.c"
+                    INCLUDE_DIRS ".")
+
+--------------------------------------
+FILE: d:\espidfcode\transmitter_project\CMakeLists.txt
+TITLE: Transmitter Root CMake File
+EXPLANATION: Declares the ESP-IDF project for the transmitter component.
+--------------------------------------
+cmake_minimum_required(VERSION 3.16)
+include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+project(transmitter_project)
+
+--------------------------------------
+FILE: d:\espidfcode\transmitter_project\main\CMakeLists.txt
+TITLE: Transmitter Component CMake File
+EXPLANATION: Registers the main.c file for compilation within the transmitter project.
+--------------------------------------
+idf_component_register(SRCS "main.c"
+                    INCLUDE_DIRS ".")
+

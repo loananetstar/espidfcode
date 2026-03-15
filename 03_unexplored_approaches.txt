@@ -1,0 +1,42 @@
+================================================================================
+FILE 3: ADVANCED RESEARCH ROADMAP - THE "NEXT FRONTIER"
+================================================================================
+
+This document outlines the theoretical and practical steps required to turn 
+this raw data into a functional Wi-Fi Sensing system.
+
+1. CSI PHASE CALIBRATION (THE "HOLY GRAIL")
+-------------------------------------------
+- PROBLEM: The Phase information in CSI is highly noisy due to Carrier Frequency 
+  Offset (CFO) and Sampling Frequency Offset (SFO).
+- SOLUTION: Implement a Linear Fit subtraction algorithm to remove the slope 
+  of the phase across subcarriers.
+- RESEARCH TOPIC: "SFO/CFO Phase Sanitization for ESP32 CSI Data."
+
+2. MAGNITUDE DE-NOISING
+-----------------------
+- PROBLEM: Even with a stable link, magnitude spikes occur due to random noise.
+- SOLUTION: Apply a Butterworth Low-Pass Filter (Cutoff ~5-10Hz) to the 
+  magnitude of each subcarrier.
+- GOAL: Extract the "Respiration Signal" (which usually sits at 0.2Hz to 0.4Hz).
+
+3. MACHINE LEARNING INTEGRATION
+-------------------------------
+- CONCEPT: Training a CNN (Convolutional Neural Network) or LSTM (Long 
+  Short-Term Memory) network to recognize activities (Walking, Falling, Sitting).
+- DATA PREP: 
+  - Input: Magnitude/Phase images (Heatmaps).
+  - Target: Activity Labels.
+- TOOLING: Export the `csi_data.csv` to **Python Scikit-Learn** or **PyTorch**.
+
+4. DYNAMIC ANTENNA TUNING (MIMO)
+--------------------------------
+- CONCEPT: If using ESP32-S3 or newer chips, you can experiment with Multiple-In 
+  Multiple-Out (MIMO) CSI.
+- GOAL: Determine the Angle of Arrival (AoA) for person tracking.
+
+5. REAL-TIME SPECTROGRAM VISUALIZATION
+--------------------------------------
+- CONCEPT: Build a real-time waterfall plot in Python (using Matplotlib or PyQtGraph).
+- VISUAL: You would see horizontal bars shifting whenever a human walks between 
+  Board A and Board B.

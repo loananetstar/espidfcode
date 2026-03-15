@@ -1,0 +1,148 @@
+================================================================================
+FINAL PRODUCTION CSI PROJECT SOURCE - MISSION SUCCESS
+================================================================================
+// Goal: 100Hz CSI capture with 192 Subcarriers (802.11n)
+// Transmitter (Board B): Aligned to Ch 6, Forced HT mode, UDP Broadcast.
+// Receiver (Board A): Auto-connects to Board B, 100Hz Pings, Binary EPSC streaming.
+// Baud Rate: 921,600 (Optimized for Windows stability).
+
+================================================================================
+SECTION 1: PRODUCTION TRANSMITTER (BOARD B - SOFTAP)
+================================================================================
+#include <stdio.h>
+#include <string.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "nvs_flash.h"
+#include "esp_wifi.h"
+#include "esp_event.h"
+#include "esp_netif.h"
+#include "esp_log.h"
+#include "lwip/err.h"
+#include "lwip/sockets.h"
+#include "lwip/sys.h"
+#include <lwip/netdb.h>
+
+void udp_broadcast_task(void *pvParameters) {
+    struct sockaddr_in dest_addr;
+    dest_addr.sin_addr.s_addr = inet_addr("255.255.255.255");
+    dest_addr.sin_family = AF_INET;
+    dest_addr.sin_port = htons(12345);
+    char payload[] = "CSI_PRODUCTION_SYNC_PACKET";
+
+    int sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_IP);
+    while (1) {
+        sendto(sock, payload, strlen(payload), 0, (struct sockaddr *)&dest_addr, sizeof(dest_addr));
+        vTaskDelay(pdMS_TO_TICKS(10)); // 100Hz
+    }
+}
+
+void app_main() {
+    nvs_flash_init();
+    esp_netif_init();
+    esp_event_loop_create_default();
+    esp_netif_create_default_wifi_ap();
+    wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
+    esp_wifi_init(&cfg);
+    wifi_config_t wifi_config = {
+        .ap = { .ssid = "CSI_SOURCE", .ssid_len = 10, .channel = 6, .max_connection = 4, .authmode = WIFI_AUTH_OPEN },
+    };
+    esp_wifi_set_mode(WIFI_MODE_AP);
+    esp_wifi_set_config(WIFI_IF_AP, &wifi_config);
+    esp_wifi_start();
+    esp_wifi_set_protocol(WIFI_IF_AP, WIFI_PROTOCOL_11B | WIFI_PROTOCOL_11G | WIFI_PROTOCOL_11N);
+    xTaskCreate(udp_broadcast_task, "udp_tx", 4096, NULL, 5, NULL);
+}
+
+================================================================================
+SECTION 2: PRODUCTION RECEIVER (BOARD A - STATION)
+================================================================================
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "nvs_flash.h"
+#include "esp_wifi.h"
+#include "esp_event.h"
+#include "esp_netif.h"
+#include "driver/uart.h"
+#include "lwip/sockets.h"
+
+#define DATA_UART_BAUD 921600
+#define MAGIC_WORD_0 'E'
+#define MAGIC_WORD_1 'P'
+#define MAGIC_WORD_2 'S'
+#define MAGIC_WORD_3 'C'
+
+typedef struct {
+    uint8_t magic[4]; uint16_t payload_len; uint8_t mac[6]; uint8_t first_word_invalid; uint8_t channel;
+} __attribute__((packed)) csi_header_t;
+
+static bool s_connected = false;
+
+static void csi_cb(void *ctx, wifi_csi_info_t *info) {
+    if (!info || !info->buf || info->len == 0) return;
+    csi_header_t header = { .magic = {MAGIC_WORD_0, MAGIC_WORD_1, MAGIC_WORD_2, MAGIC_WORD_3}, .payload_len = (uint16_t)info->len, .channel = 6 };
+    memcpy(header.mac, info->mac, 6);
+    uart_write_bytes(UART_NUM_0, (const char *)&header, sizeof(header));
+    uart_write_bytes(UART_NUM_0, (const char *)info->buf, info->len);
+}
+
+void ping_task(void *pv) {
+    struct sockaddr_in d; d.sin_addr.s_addr = inet_addr("192.168.4.1"); d.sin_family = AF_INET; d.sin_port = htons(12345);
+    while(1) {
+        if (s_connected) {
+            int s = socket(AF_INET, SOCK_DGRAM, IPPROTO_IP);
+            sendto(s, "P", 1, 0, (struct sockaddr *)&d, sizeof(d));
+            close(s);
+        }
+        vTaskDelay(1);
+    }
+}
+
+static void ev(void* a, esp_event_base_t b, int32_t i, void* d) {
+    if (i == WIFI_EVENT_STA_START || i == WIFI_EVENT_STA_DISCONNECTED) esp_wifi_connect();
+    else if (i == IP_EVENT_STA_GOT_IP) s_connected = true;
+}
+
+void app_main() {
+    uart_config_t u = { .baud_rate = DATA_UART_BAUD, .data_bits = UART_DATA_8_BITS, .parity = UART_PARITY_DISABLE, .stop_bits = UART_STOP_BITS_1, .flow_ctrl = UART_HW_FLOWCTRL_DISABLE };
+    uart_param_config(UART_NUM_0, &u); uart_driver_install(UART_NUM_0, 2048, 2048, 0, NULL, 0);
+    nvs_flash_init(); esp_netif_init(); esp_event_loop_create_default(); esp_netif_create_default_wifi_sta();
+    wifi_init_config_t c = WIFI_INIT_CONFIG_DEFAULT(); esp_wifi_init(&c);
+    esp_event_handler_instance_register(WIFI_EVENT, ESP_EVENT_ANY_ID, &ev, NULL, NULL);
+    esp_event_handler_instance_register(IP_EVENT, IP_EVENT_STA_GOT_IP, &ev, NULL, NULL);
+    wifi_config_t wc = { .sta = { .ssid = "CSI_SOURCE", .channel = 6 } };
+    esp_wifi_set_mode(WIFI_MODE_STA); esp_wifi_set_config(WIFI_IF_STA, &wc);
+    esp_wifi_start(); esp_wifi_set_protocol(WIFI_IF_STA, 7);
+    wifi_csi_config_t cc = { .lltf_en = 1, .htltf_en = 1, .stbc_htltf2_en = 1, .ltf_merge_en = 1 };
+    esp_wifi_set_csi_config(&cc); esp_wifi_set_csi_rx_cb(csi_cb, NULL); esp_wifi_set_csi(true);
+    xTaskCreate(ping_task, "p", 4096, NULL, 5, NULL);
+}
+
+================================================================================
+SECTION 3: PRODUCTION PYTHON PARSER
+================================================================================
+import serial, struct, time, csv, os
+PORT = 'COM13'
+BAUD = 921600
+MAGIC = b'EPSC'
+
+def parse_csi():
+    ser = serial.Serial(PORT, BAUD, timeout=1)
+    ser.set_buffer_size(rx_size=1024*1024)
+    print("Capturing CSI...")
+    with open("csi_data.csv", 'a', newline='') as f:
+        w = csv.writer(f)
+        while True:
+            if ser.read(1) == b'E' and ser.read(3) == b'PSC':
+                h = ser.read(10)
+                pl, m0, m1, m2, m3, m4, m5, inv, ch = struct.unpack('<HBBBBBBBB', h)
+                p = ser.read(pl)
+                cv = [struct.unpack('b', p[i:i+1])[0] for i in range(len(p))]
+                w.writerow([time.time(), f"{m0:02x}:{m1:02x}:{m2:02x}", inv, ch, pl//2] + cv)
+                if time.time() % 5 < 0.1: print(f"Logged 1 packet. Mac: {m0:02x}")
+
+if __name__ == "__main__":
+    parse_csi()

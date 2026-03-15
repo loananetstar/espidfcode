@@ -1,0 +1,54 @@
+================================================================================
+FILE 2: DEPTH LOG OF FAILED ATTEMPTS & HARDWARE PITFALLS
+================================================================================
+
+This document catalogs the "Wall" we hit during development to prevent 
+duplicates in future research.
+
+FAILURE 1: THE "LEGACY BEACON" TRAP
+----------------------------------
+- ATTEMPT: Using Board B solely as an AP and hoping Board A would see CSI 
+  from the regular Wi-Fi Beacons.
+- REALITY: Beacons are transmitted at "Legacy 1Mbps" or "Legacy 6Mbps" (CCK/OFDM). 
+  Standard ESP32 CSI extraction requires the LTF from a High Throughput (HT) 
+  preamble. 
+- RESULT: Beacons showed up in the sniffer, but `wifi_csi_rx_cb` was never 
+  called by the hardware.
+- TAKEAWAY: You cannot get CSI from a board that is not ACTIVELY transmitting 
+  11n Data/Action frames.
+
+FAILURE 2: UART0 CONTENTION (TEXT VS. BINARY)
+---------------------------------------------
+- ATTEMPT: Sending binary CSI data over UART0 while `ESP_LOGI` was still active.
+- REALITY: The text logs (e.g., "I (123) main: alive") corrupted the binary 
+  `EPSC` stream. The Python `struct.unpack` crashed because it tried to 
+  parse ASCII letters as binary integers.
+- SOLUTION 1: Move data to UART1 (Requires extra wiring).
+- SOLUTION 2 (CURRENT): Use a Magic Word (`EPSC`) and a strict 14-byte header 
+  to allow the Python parser to "Search & Re-sync" past the console text.
+
+FAILURE 3: POWER-SUPPLY INDUCED JITTER
+--------------------------------------
+- ATTEMPT: Powering Board B from the same PC as Board A.
+- REALITY: Shared ground and USB bus power ripple caused the phase readings 
+  in the CSI data to fluctuate wildly (Phase Noise).
+- OBSERVATION: The CSI Magnitude looked okay, but the Phase was useless for 
+  Machine Learning.
+- LESSON: Transmitter should always be on a clean, isolated Battery or Phone 
+  Charger to ensure "Phase Stability."
+
+FAILURE 4: BROADCAST SCANNING TIMEOUTS
+--------------------------------------
+- ATTEMPT: Programming Board A to "Scan" for Board B constantly.
+- REALITY: While scanning, the radio hops channels. If we are on Channel 11 
+  while the transmitter is on Channel 6, we miss 90% of the pings.
+- SOLUTION: Locked both boards to Channel 6 definitively (`esp_wifi_set_channel`).
+
+FAILURE 5: BAUD RATE OVERCLOCKING
+---------------------------------
+- ATTEMPT: 2,000,000 baud.
+- REALITY: Windows Serial Driver latency. In a 100Hz/192-subcarrier stream, we 
+  generate ~40KB of data every second. At 2M baud, the hardware FIFO on the 
+  ESP32 fills up if the PC doesn't clear it fast enough, leading to "Partial 
+  Packets" and Magic Word loss.
+- LESSON: 921,600 is Mathematically sufficient and Drastically more stable.

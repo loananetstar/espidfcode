@@ -1,0 +1,70 @@
+================================================================================
+FILE 1: ARCHITECTURAL EVOLUTION & STAGE-BY-STAGE CHRONOLOGY
+================================================================================
+
+This document provides a technical autopsy of the project's development. It 
+details the critical logic shifts required to achieve 192-subcarrier capture.
+
+STAGE 1: FIRMWARE RESTORATION & NVS SANITY
+------------------------------------------
+- OBJECTIVE: Stabilize a base-level firmware on the ESP32.
+- CHALLENGE: The original code suffered from "Zombie Variables" and missing 
+  linker references for NVS (Non-Volatile Storage).
+- KEY ACTION: 
+  - Implementation of `nvs_flash_init()`. Without this, the Wi-Fi stack cannot 
+    store its internal calibration data, leading to intermittent radio failure.
+  - Standardized `esp_wifi_init(&cfg)` using `WIFI_INIT_CONFIG_DEFAULT`.
+- VERIFICATION: Serial log output confirming "Radio Initialized."
+
+STAGE 2: CHANNEL ALIGNMENT & THE SNIFFER GAP
+--------------------------------------------
+- OBJECTIVE: Physically align Board A and Board B on a noise-free channel.
+- CHALLENGE: ESP32 defaults to "Auto Channel Hopping" if not specified.
+- KEY ACTION: 
+  - Hard-coded `WIFI_IF_STA` and `WIFI_IF_AP` to Channel 6 (`.channel = 6`).
+  - Enabled "Promiscuous Mode" (`esp_wifi_set_promiscuous(true)`) on Board A.
+- THE DISCOVERY: Even with alignment, `CSI_HITS` were 0. 
+- INSIGHT: The ESP32 hardware filter skips CSI extraction for frames that do 
+  not match the 802.11n High Throughput (HT) preamble. Passive sniffing of 
+  background noise/legacy beacons is insufficient.
+
+STAGE 3: THE PROTOCOL INITIALIZATION ORDER (CRITICAL BUG)
+---------------------------------------------------------
+- OBJECTIVE: Force the transmitter (Board B) into HT (11n) mode.
+- THE BUG: Calling `esp_wifi_set_protocol(WIFI_IF_AP, WIFI_PROTOCOL_11N)` 
+  before `esp_wifi_start()` caused the ESP32 to abort with an `ESP_ERR_WIFI_NOT_INIT`
+  or a software reset.
+- THE FIX: Wi-Fi Lifecycle sequence must be: 
+  1. `esp_wifi_init` 
+  2. `esp_wifi_set_mode` 
+  3. `esp_wifi_start` <-- Start the radio first
+  4. `esp_wifi_set_protocol` <-- THEN tune the protocols.
+- RESULT: Fixed the "Abort loop" and achieved a stable 11n broadcast.
+
+STAGE 4: ACTIVE HANDSHAKE ARCHITECTURE
+--------------------------------------
+- OBJECTIVE: Force the Wi-Fi hardware to generate CSI-compatible packets.
+- STRATEGY: Moving from "Observer" to "Participant."
+- KEY ACTION: 
+  - Board A (Station) connects to Board B (Access Point).
+  - This connection forces a 4-way handshake and subsequent Data Frames to use 
+    the HT (802.11n) protocol.
+- BREAKTHROUGH: CSI Hits moved from 0 to 100/sec immediately upon "IP_EVENT_STA_GOT_IP."
+
+STAGE 5: PRODUCTION HARDENING & BINARY STREAMING
+------------------------------------------------
+- OBJECTIVE: Latency-free data delivery to Python.
+- KEY ACTIONS:
+  - BAUD OPTIMIZATION: Dropped from 2,000,000 to 921,600. 2M proved 
+    unstable on Windows serial buffers (USB-Bridge desync).
+  - BUFFER MGMT: Increased `uart_driver_install` buffers to 2048 bytes to 
+    prevent FIFO overflows during high-burst CSI events.
+  - UNICAST SYNC: Board A pings the AP (192.168.4.1) at 100Hz. This 
+    guarantees that for every ping sent, a CSI-bearing response is received.
+  - HEADER SYNC: Implemented the `EPSC` (ESP-CSI) 14-byte binary header to 
+    allow Python to "re-sync" halfway through a stream if a byte is dropped.
+
+================================================================================
+STAGES SUMMARY: 
+Diagnostic Phase (Passive) -> Force Protocol (Manual) -> Active Link (Final)
+================================================================================

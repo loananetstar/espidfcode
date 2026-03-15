@@ -1,0 +1,56 @@
+================================================================================
+FILE 4: THE ULTIMATE DEPLOYMENT CHECKLIST - "THE ZERO-TO-ONE GUIDE"
+================================================================================
+
+This document is for an engineer starting with a blank ESP32. Follow these 
+steps exactly to reproduce the 192-subcarrier production system.
+
+STEP 1: THE COMPUTER ENVIRONMENT
+--------------------------------
+1. INSTALL ESP-IDF: 
+   - Download the ESP-IDF Windows Installer (Release v5.0 or newer).
+   - Recommended: Use "Express" installation to `C:\Espressif`.
+2. PYTHON SETUP:
+   - Ensure Python 3.10 is in your PATH.
+   - Install dependencies: `pip install pyserial pandas matplotlib` (Pandas/Matplotlib for analysis).
+
+STEP 2: THE TRANSMITTER (BOARD B) - SOFTAP 
+-----------------------------------------
+1. SOURCE: Copy "Section 1" from the SOURCE.txt file.
+2. COM PORT: Plug in Board B. Note the port (e.g., COM14).
+3. THE FLASH COMMAND:
+   ```powershell
+   idf.py -p COM14 build flash
+   ```
+4. MANUAL SYNC: If you see "Connecting...", hold the BOOT button.
+5. VERIFICATION: Use a smartphone to scan for Wi-Fi. It MUST show "CSI_SOURCE" 
+   on Channel 6.
+
+STEP 3: THE RECEIVER (BOARD A) - STATION
+---------------------------------------
+1. SOURCE: Copy "Section 2" from the SOURCE.txt file.
+2. COM PORT: Plug in Board A. Note the port (e.g., COM13).
+3. CONFIGURATION: Verify `DATA_UART_BAUD` is set to `921600` in the C code.
+4. THE FLASH COMMAND:
+   ```powershell
+   idf.py -p COM13 build flash
+   ```
+5. MONITOR: Run `idf.py -p COM13 monitor`. You should see "STATUS: CONNECTED".
+
+STEP 4: THE DATA HARVESTER (PYTHON)
+----------------------------------
+1. SCRIPT: Save the Python Parser into `csi_parser.py`.
+2. PORT: Update `PORT = 'COM13'`.
+3. RUN: 
+   ```powershell
+   python csi_parser.py
+   ```
+4. CRITICAL CHECK: You should see "SCs: 192" in the stats. If you see "SCs: 64", 
+   your Board B is fallback to Legacy mode—reflash Board B!
+
+STEP 5: DATA ANALYSIS (QUICKSTART)
+----------------------------------
+- Your data is now in `csi_data.csv`.
+- Each row contains 384 numbers (192 Real, 192 Imaginary).
+- To analyze, use a Jupyter Notebook and load the file via Pandas.
+- Formula for Magnitude of Subcarrier 0: `mag = sqrt(row['SC0_Real']**2 + row['SC0_Imag']**2)`.

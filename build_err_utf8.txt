@@ -1,0 +1,28 @@
+﻿python.exe : ERROR: D:\esp
+idfcode\.espressif\espidf.
+constraints.v5.5.txt 
+doesn't exist. Perhaps 
+you've forgotten to run 
+the install scripts. 
+Please check the 
+installation guide for 
+more information.
+At line:1 char:172
++ ... .5.3\venv'; & 'C:\Es
+pressif\tools\python\v5.5.
+3\venv\Scripts\python.e 
+...
++                 ~~~~~~~~
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo        
+      : NotSpecified: (E  
+  RROR: D:\espid...re i   
+ nformation.:String) [    
+], RemoteException
+    + FullyQualifiedError 
+   Id : NativeCommandErr  
+  or
+ 
+
+ESP-IDF v5.5.3

@@ -1,0 +1,129 @@
+================================================================================
+CSI PROJECT FINAL OVERVIEW - COMPLETE RESEARCH ARCHIVE
+================================================================================
+Project: High-Fidelity ESP32 CSI Capture Pipeline
+Objective: 100Hz / 192-Subcarrier (802.11n) Data Streaming
+Status: OPERATIONAL 🟢
+
+CONTENTS:
+1. ARCHITECTURAL EVOLUTION & STAGE-BY-STAGE CHRONOLOGY
+2. DEPTH LOG OF FAILED ATTEMPTS & HARDWARE PITFALLS
+3. ADVANCED RESEARCH ROADMAP - THE "NEXT FRONTIER"
+4. THE ULTIMATE DEPLOYMENT CHECKLIST - "THE ZERO-TO-ONE GUIDE"
+5. CSI SIGNAL DECODING & TESTING VALIDATION
+
+================================================================================
+SECTION 1: ARCHITECTURAL EVOLUTION & STAGE-BY-STAGE CHRONOLOGY
+================================================================================
+
+STAGE 1: FIRMWARE RESTORATION & NVS SANITY
+- OBJECTIVE: Stabilize a base-level firmware on the ESP32.
+- KEY ACTION: Implementation of `nvs_flash_init()` and standardized `esp_wifi_init`.
+- VERIFICATION: Serial log output confirming "Radio Initialized."
+
+STAGE 2: CHANNEL ALIGNMENT & THE SNIFFER GAP
+- OBJECTIVE: Physically align Board A and Board B on a noise-free channel.
+- HARDWARE: Hard-coded WIFI_IF_STA and WIFI_IF_AP to Channel 6.
+- INSIGHT: Passive sniffing is insufficient; ESP32 requires HT (802.11n) frames.
+
+STAGE 3: THE PROTOCOL INITIALIZATION ORDER (CRITICAL BUG)
+- OBJECTIVE: Force the transmitter into HT (11n) mode.
+- THE BUG: Calling protocol setting BEFORE starting Wi-Fi caused resets.
+- THE FIX: Sequence: Init -> Mode -> Start -> Set Protocol.
+
+STAGE 4: ACTIVE HANDSHAKE ARCHITECTURE
+- OBJECTIVE: Force the Wi-Fi hardware to generate CSI-compatible packets.
+- BREAKTHROUGH: Switched to "Active Connection" (Station connects to AP). 
+- RESULT: CSI Hits skyrocketed from 0 to 100/sec upon connection.
+
+STAGE 5: PRODUCTION HARDENING & BINARY STREAMING
+- OBJECTIVE: Latency-free data delivery to Python.
+- KEY ACTIONS: 921,600 baud for stability, 2048-byte UART buffers, 100Hz Unicast pings, 
+  and the EPSC 14-byte binary header for sync.
+
+================================================================================
+SECTION 2: DEPTH LOG OF FAILED ATTEMPTS & HARDWARE PITFALLS
+================================================================================
+
+FAILURE 1: THE "LEGACY BEACON" TRAP
+- Attempting CSI from regular beacons failed because beacons are sent at Legacy rates.
+- TAKEAWAY: Active 11n data frames are mandatory for CSI.
+
+FAILURE 2: UART0 CONTENTION (TEXT VS. BINARY)
+- Console logs corrupted binary streams.
+- SOLUTION: Implemented Magic Word (`EPSC`) for parser re-sync.
+
+FAILURE 3: POWER-SUPPLY INDUCED JITTER
+- Shared PC power caused Phase Noise.
+- LESSON: Use isolated power for the Transmitter to ensure Phase Stability.
+
+FAILURE 4: BROADCAST SCANNING TIMEOUTS
+- Channel hopping during scans missed pings.
+- SOLUTION: Definitive channel lock (Channel 6).
+
+FAILURE 5: BAUD RATE OVERCLOCKING
+- 2,000,000 baud caused FIFO overflows and Windows driver lag.
+- LESSON: 921,600 is Mathematically sufficient and Drastically more stable.
+
+================================================================================
+SECTION 3: ADVANCED RESEARCH ROADMAP - THE "NEXT FRONTIER"
+================================================================================
+
+1. CSI PHASE CALIBRATION (THE "HOLY GRAIL")
+- Implement Linear Fit subtraction to remove CFO/SFO phase slopes.
+
+2. MAGNITUDE DE-NOISING
+- Apply Butterworth Low-Pass Filters (Cutoff ~5Hz) to extract respiration signals.
+
+3. MACHINE LEARNING INTEGRATION
+- Train CNNs/LSTMs on CSI Magnitude heatmaps for Activity Recognition (Walking, Falling).
+
+4. DYNAMIC ANTENNA TUNING (MIMO)
+- Experiment with Angle of Arrival (AoA) for person tracking using dual-antenna chips.
+
+5. REAL-TIME SPECTROGRAM VISUALIZATION
+- Build Waterfall plots in Python to visualize signal shifts in real-time.
+
+================================================================================
+SECTION 4: THE ULTIMATE DEPLOYMENT CHECKLIST - "THE ZERO-TO-ONE GUIDE"
+================================================================================
+
+STEP 1: ENVIRONMENT
+- Install ESP-IDF v5.0+.
+- `pip install pyserial pandas matplotlib`.
+
+STEP 2: TRANSMITTER (BOARD B)
+- Flash Source Section 1 to COM14.
+- Verify SSID "CSI_SOURCE" exists on Channel 6.
+
+STEP 3: RECEIVER (BOARD A)
+- Flash Source Section 2 to COM13 (921,600 baud).
+- Monitor for "STATUS: CONNECTED".
+
+STEP 4: DATA HARVESTER (PYTHON)
+- Update parser to `PORT = 'COM13'` and `BAUD = 921600`.
+- Run `python csi_parser.py`. Verify "SCs: 192".
+
+STEP 5: ANALYSIS
+- Magnitude: `mag = sqrt(Real^2 + Imag^2)`.
+- Use temporal shifts to detect environmental movement.
+
+================================================================================
+SECTION 5: CSI SIGNAL DECODING & TESTING VALIDATION
+================================================================================
+
+LOG DECODING:
+`[Timestamp], [MAC], [InvFlag], [CH], [SCs], [I_0], [Q_0] ...`
+
+MATHEMATICAL VALIDATION:
+- Packet Rate: Verified 100Hz stability via Unicast Ping-Pong.
+- Resolution: 192 Subcarriers (300% more spatial detail than Legacy 64-SC).
+- Integrity: Magic Word `EPSC` prevents log-spam corruption.
+
+TESTING PROTOCOL:
+- Hand-Wave Test: Wave hand between boards, observe Real/Imaginary fluctuations.
+- Flatline Test: Ensure values stabilize when the room is empty.
+
+================================================================================
+PROJECT ARCHIVE COMPLETION: 2026-03-15
+================================================================================

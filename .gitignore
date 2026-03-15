@@ -1,0 +1,23 @@
+# ESP-IDF
+build/
+sdkconfig.old
+managed_components/
+dependencies.lock
+
+# Data and Binaries
+*.csv
+*.bin
+*.elf
+*.map
+*.o
+*.d
+
+# Environment/Cache
+.espressif/
+.cache/
+.vscode/
+.idea/
+
+# Temp
+/tmp/
+*.tmp
