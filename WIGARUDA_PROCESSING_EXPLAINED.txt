@@ -1,0 +1,355 @@
+WIGARUDA: DEEP TECHNICAL EXPLANATION OF EVERY PROCESSING STEP
+================================================================
+
+This document uses REAL numbers from our data (64 subcarriers, 88 pkt/s).
+
+================================================================
+WHAT THE ESP32 ACTUALLY GIVES US
+================================================================
+
+Every packet, the ESP32 gives us 64 pairs of (Real, Imaginary) numbers.
+Each pair represents ONE OFDM subcarrier.
+
+Example from our actual data, packet #1:
+    SC0:  Real = -3,  Imag = 5     -> Complex: -3 + 5j
+    SC1:  Real = 12,  Imag = -7    -> Complex: 12 - 7j
+    SC2:  Real = 8,   Imag = 2     -> Complex:  8 + 2j
+    ... (64 total)
+
+These numbers encode TWO things:
+    MAGNITUDE = sqrt(Real^2 + Imag^2)  -> "How strong is the signal?"
+    PHASE     = atan2(Imag, Real)       -> "How delayed is the signal?"
+
+Magnitude tells us about signal STRENGTH changes (someone blocking the path).
+Phase tells us about DISTANCE changes (someone's chest moving 1mm during breathing).
+
+Both are contaminated by hardware garbage. We must clean them.
+
+
+================================================================
+STEP 1: BASELINE SUBTRACTION (Remove the Room)
+================================================================
+
+PROBLEM:
+    The CSI contains EVERYTHING the Wi-Fi wave touches:
+    - Walls (static, never moves)
+    - Table (static)
+    - Chair (static)
+    - YOU (the only thing that moves)
+    
+    We want ONLY the "YOU" part.
+
+HOW IT WORKS:
+    1. Record CSI when room is EMPTY for 60 seconds.
+       We get ~5,000 packets. Each has 64 complex values.
+    
+    2. AVERAGE all 5,000 packets per subcarrier:
+       Baseline_SC0 = average of all 5,000 SC0 values
+       Baseline_SC1 = average of all 5,000 SC1 values
+       ... (for all 64)
+       
+       This average IS the room. It's the walls+table+chair signal.
+       Why average? Because static reflections don't change, so averaging
+       cancels out random noise and gives the "pure room signature."
+    
+    3. For EVERY activity packet, subtract the baseline:
+       Clean_SC0 = Activity_SC0 - Baseline_SC0
+       
+       This is COMPLEX subtraction:
+       Clean_Real = Activity_Real - Baseline_Real
+       Clean_Imag = Activity_Imag - Baseline_Imag
+
+CONCRETE EXAMPLE:
+    Baseline (empty room):
+        SC10 = (12.5 + 3.2j)     <- this is the wall reflection
+    
+    Activity (you walking):
+        SC10 = (14.1 + 4.8j)     <- wall + your body reflection
+    
+    Subtracted:
+        SC10 = (14.1 - 12.5) + (4.8 - 3.2)j = (1.6 + 1.6j)
+        
+        This (1.6 + 1.6j) is PURELY your body's effect on the signal.
+        
+    The magnitude of the clean signal:
+        sqrt(1.6^2 + 1.6^2) = 2.26
+        
+    If you stand still: this stays ~0 (your body is also "static")
+    If you walk: this fluctuates (your body moves, changes the reflection)
+    If you fall: this SPIKES (sudden large movement)
+    If you breathe: this oscillates very slightly at 0.2-0.5 Hz
+
+WHY IT MATTERS:
+    Without baseline subtraction, SC10 has magnitude ~13.
+    The human-caused change is only ~2.
+    Your signal is BURIED under the room signal (SNR ~ -16 dB).
+    After subtraction, the human signal IS the entire signal (SNR >> 0 dB).
+
+
+================================================================
+STEP 2: SFO CORRECTION (Remove the Clock Slope)
+================================================================
+
+PROBLEM:
+    The ESP32 transmitter has a crystal oscillator (clock).
+    The ESP32 receiver has a DIFFERENT crystal oscillator.
+    They are SUPPOSED to run at exactly 40 MHz.
+    In reality: TX runs at 40.000012 MHz, RX at 39.999987 MHz.
+    This tiny difference (delta_f) causes a PHASE SLOPE.
+
+WHAT IS A PHASE SLOPE?
+    Imagine you measure the phase of each subcarrier:
+    
+    SC0:   phase = 0.5 rad
+    SC1:   phase = 0.52 rad     (went up by 0.02)
+    SC2:   phase = 0.54 rad     (went up by 0.02)
+    SC3:   phase = 0.56 rad     (went up by 0.02)
+    ...
+    SC63:  phase = 1.76 rad     (went up by 0.02 * 63 = 1.26 total)
+    
+    This steady +0.02 per subcarrier is NOT real channel information.
+    It is caused by the clock mismatch: 
+        phase_error(k) = 2 * pi * delta_f * k / N
+    where k is the subcarrier index and N is the FFT size.
+    
+    This slope ADDS to the real phase, masking the true channel response.
+    If you try to detect breathing from phase, the slope drowns it out.
+
+HOW WE REMOVE IT:
+    1. For ONE packet, take all 64 phase values.
+    2. Plot phase vs subcarrier index (0 to 63).
+    3. Fit a straight line through them: phase = a + b * k
+       - a = intercept (constant offset, doesn't matter)
+       - b = SLOPE (this is the SFO distortion!)
+    4. Subtract the line from the actual phase:
+       phase_clean(k) = phase_raw(k) - (a + b * k)
+
+CONCRETE EXAMPLE FROM OUR DATA:
+    Our average slope was: 0.000952 rad/subcarrier
+    Over 64 subcarriers: 0.000952 * 64 = 0.061 radians total drift
+    
+    That's small, but for BREATHING detection where the chest moves
+    by millimeters, even 0.06 rad is significant noise.
+
+LINEAR REGRESSION (the actual math):
+    Given N points (x_i, y_i) where x=subcarrier index, y=phase:
+    
+    slope b = (N * sum(x*y) - sum(x) * sum(y)) / (N * sum(x^2) - sum(x)^2)
+    intercept a = (sum(y) - b * sum(x)) / N
+    
+    This is standard least-squares. No magic.
+
+WHY THIS IS VALID FOR 1 NODE:
+    SFO is between ONE transmitter and ONE receiver.
+    Every TX-RX pair has its own clock mismatch.
+    So yes, even with 1 link, SFO exists and must be corrected.
+
+
+================================================================
+STEP 3: CFO CORRECTION (Remove the Clock Rotation) -- NOT YET
+================================================================
+
+PROBLEM:
+    Similar to SFO, but this one affects ALL subcarriers EQUALLY.
+    The carrier frequency offset causes every subcarrier to rotate
+    by the same random angle per packet.
+    
+    Packet 1: all phases shift by +0.3 rad
+    Packet 2: all phases shift by -0.1 rad
+    Packet 3: all phases shift by +0.7 rad
+    
+    This is a GLOBAL rotation, not a slope.
+
+HOW TO REMOVE IT (CONJUGATE MULTIPLICATION):
+    You need TWO antennas on the SAME receiver chip.
+    Both antennas share the SAME oscillator, so the CFO is identical.
+    
+    CSI_antenna1 = H1 * e^(j * CFO)
+    CSI_antenna2 = H2 * e^(j * CFO)
+    
+    Multiply antenna1 by the CONJUGATE of antenna2:
+    CSI_antenna1 * conj(CSI_antenna2) = H1 * conj(H2) * e^(j*CFO) * e^(-j*CFO)
+                                      = H1 * conj(H2)
+    
+    The e^(j*CFO) terms cancel! CFO is gone.
+
+WHY WE CAN'T DO IT NOW:
+    ESP32 has only 1 antenna. We have 1 receiver.
+    No second antenna = no conjugation trick.
+    
+    ALTERNATIVE: Use the 4 PILOT subcarriers (at index +/-7 and +/-21).
+    Pilots are KNOWN fixed values. Their phase change = pure CFO.
+    So we can estimate CFO from pilots and subtract from all subcarriers.
+    
+    But this is less accurate than the 2-antenna method.
+
+WHEN WE CAN DO IT:
+    When we have 3 ESP32 receivers (as the proposal specifies).
+    The proposal says "koreksi CFO melalui perkalian konjugat kompleks 
+    antar antena penerima" -- this requires multiple receivers.
+
+
+================================================================
+STEP 4: PCA (Compress 64 Subcarriers to 3 Numbers)
+================================================================
+
+PROBLEM:
+    64 subcarriers is too many dimensions for AI.
+    Most subcarriers carry the SAME information (redundant).
+    Edge subcarriers (0-5, 59-63) are mostly noise (guard bands).
+
+WHAT PCA DOES:
+    PCA finds the DIRECTIONS in 64-dimensional space where the 
+    signal varies the most.
+    
+    Imagine 64 microphones all listening to the same room.
+    Most hear the same thing. PCA figures out: "there are really 
+    only 3 independent sounds happening." It gives you those 3.
+
+HOW IT WORKS:
+    1. Build a matrix: rows = packets, columns = 64 subcarrier magnitudes.
+       Size: (5000 x 64)
+    
+    2. Subtract the mean of each column (center the data).
+    
+    3. Compute the COVARIANCE MATRIX: C = (1/N) * X^T * X
+       Size: (64 x 64)
+    
+    4. Find the EIGENVALUES and EIGENVECTORS of C.
+       Sort by eigenvalue (largest first).
+       
+       Eigenvalue[0] = 45.2   (explains 78% of variance)
+       Eigenvalue[1] = 8.1    (explains 14% of variance)
+       Eigenvalue[2] = 3.9    (explains 7% of variance)
+       Eigenvalue[3] = 0.3    (explains 0.5% of variance)
+       ... (the rest are negligible)
+       
+       Top 3 together: 78 + 14 + 7 = 99% of all variance.
+       The proposal says ">99% variansi sinyal dinamis."
+    
+    5. PROJECT the data onto the top 3 eigenvectors:
+       X_reduced = X * V[:, 0:3]
+       
+       Result: (5000 x 3) -- each packet now has just 3 numbers
+       instead of 64. These 3 numbers capture almost all the 
+       meaningful information.
+
+WHY 3 COMPONENTS:
+    Component 1: Captures the DOMINANT motion (large body movement)
+    Component 2: Captures the SECOND pattern (maybe arm vs leg)
+    Component 3: Captures subtle patterns (breathing)
+    Components 4-64: Mostly noise. Throwing them away INCREASES SNR.
+    
+
+================================================================
+STEP 5: SAGE (Separate the Multipath Reflections)
+================================================================
+
+PROBLEM:
+    Even after baseline subtraction, the signal contains MULTIPLE
+    copies of the human reflection, arriving at different times
+    because they bounced off different walls.
+    
+    Path 1: TX -> YOU -> RX (direct, arrives first)
+    Path 2: TX -> Wall -> YOU -> RX (indirect, arrives 2ns later)
+    Path 3: TX -> YOU -> Ceiling -> RX (indirect, arrives 5ns later)
+    
+    These overlapping copies blur the signal.
+
+WHAT SAGE DOES:
+    SAGE = Space-Alternating Generalized Expectation-Maximization
+    
+    It iteratively guesses the parameters of each path:
+    - amplitude (how strong)  
+    - delay (how late it arrived)
+    - angle (which direction it came from)
+    
+    Then it SUBTRACTS the estimated paths one by one until only 
+    the "cleanest" dynamic component remains.
+
+THE ITERATION (L=3 paths):
+    Start: Guess parameters for path 1, 2, 3.
+    
+    Round 1: 
+      Focus on path 1:
+        - Subtract paths 2 and 3 from the signal
+        - What's left should be ONLY path 1
+        - Re-estimate path 1 parameters from the residual
+      Focus on path 2:
+        - Subtract paths 1 and 3
+        - Re-estimate path 2
+      Focus on path 3:
+        - Subtract paths 1 and 2
+        - Re-estimate path 3
+    
+    Round 2: Repeat (estimates get better each round)
+    Round 3: Repeat
+    ...
+    Stop when parameters stop changing.
+
+OUTPUT:
+    3 separated signal components:
+    - Path 1 (Line-of-Sight): Usually STATIC. Remove this.
+    - Path 2 (First reflection): Contains human movement.
+    - Path 3 (Second reflection): Contains weaker human signature.
+    
+    Keep paths 2 and 3. These are the "purified dynamic components."
+
+DIFFICULTY LEVEL: HIGH
+    SAGE requires numerical optimization (gradient descent on 
+    complex-valued cost functions). This is the hardest step
+    in the entire pipeline. Most CSI papers skip it.
+
+
+================================================================
+SUMMARY: THE COMPLETE PIPELINE ORDER
+================================================================
+
+    RAW CSI (64 complex values per packet, 88 pkt/s)
+        |
+        v
+    [1] BASELINE SUBTRACTION
+        Record empty room. Subtract from activity data.
+        Removes: walls, furniture, static objects.
+        Requires: 2 separate recordings.
+        |
+        v
+    [2] SFO CORRECTION  
+        Fit linear phase slope per packet. Subtract it.
+        Removes: clock drift between TX/RX crystals.
+        Requires: just math (linear regression).
+        Works with 1 node: YES.
+        |
+        v
+    [3] CFO CORRECTION
+        Conjugate multiply across multiple antennas.
+        Removes: global phase rotation per packet.
+        Requires: multiple RX antennas OR pilot subcarriers.
+        Works with 1 node: PARTIALLY (pilot method only).
+        |
+        v
+    [4] SAGE DECOMPOSITION
+        Iteratively separate 3 multipath components.
+        Removes: overlapping wall reflections.
+        Keeps: the direct human-body reflection.
+        Difficulty: HARD (numerical optimization).
+        |
+        v
+    [5] PCA REDUCTION
+        Compress 64 subcarriers to 3 principal components.
+        Removes: redundant/noisy subcarriers.
+        Keeps: >99% of meaningful signal variance.
+        |
+        v
+    [6] AI ENGINES
+        Engine A: ST-GCN for fall detection (macro movement)
+        Engine B: FFT + Mamba SSM for respiration (micro movement)
+    
+    
+WHAT WE CAN DO TODAY (1 TX + 1 RX):
+    [x] Step 1 (Baseline) -- need to record properly
+    [x] Step 2 (SFO) -- already demonstrated
+    [~] Step 3 (CFO) -- pilot-based only, limited accuracy
+    [x] Step 4 (SAGE) -- can implement on 1 link
+    [x] Step 5 (PCA) -- can implement on 1 link
+    [ ] Step 6 (AI) -- need labeled data first

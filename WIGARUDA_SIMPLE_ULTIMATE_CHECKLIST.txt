@@ -1,0 +1,62 @@
+WIGARUDA: THE SIMPLEST ACTIONABLE CHECKLIST
+
+--- ACCOMPLISHED ACTIVITY (PHASE 0) ---
+[x] CSI Extraction Verified (192/64 subcarriers)
+[x] Binary Streaming (EPSC Protocol)
+[x] 10-Minute Stability Testing
+[x] Mathematical Theory (SAGE, ST-GCN, Mamba)
+[x] Baud Rate Optimization (921,600 baud)
+[x] Resource & Hardware Audit
+
+--- PHASE 1: HARDWARE SETTINGS ---
+[ ] Gather 4x ESP32 (RX) + 4x TX (1 ESP32 + 3 ESP-01)
+[ ] Connect Powered USB 3.0 Hub
+[ ] Mount Zenith & Corner TX Nodes
+[ ] Channel Lock: 6 (2437 MHz)
+
+--- PHASE 2: FIRMWARE LOCK ---
+[ ] Lock Protocol: 802.11g (Legacy OFDM only)
+[ ] Lock Rate: 100Hz (10ms delay)
+[ ] Enable Promiscuous Sniffer Mode
+[ ] Set UART Speed: 2,000,000 baud
+
+--- PHASE 3: THE COMPLEX DATA ENGINE ---
+[ ] Multiprocessing: One dedicated reader per COM port
+[ ] UART Integrity: Ring Buffer + EPSC/EPSD magic headers
+[ ] Window Sync: 20ms Jitter Buffer (Align 16 links)
+[ ] Repair Logic: Linear Interpolation for dropped packets
+[ ] Phase Fix: Unwrapping + CFO Correction (Pilot-based)
+[ ] Layered (Bertingkat) Noise Filter: 
+    - Level 1: Hampel/Median (Impulsive noise)
+    - Level 2: Low-pass Butterworth (Human Motion)
+    - Level 3: Band-pass (Respiration rhythmic lock)
+[ ] SAGE Engine: Dynamic path decomposition (L=3)
+[ ] Compression: PCA extraction (Top-3 Principle Components)
+[ ] Tensor Build: Fixed shape (Time, 16, PCA, Real/Imag)
+[ ] Storage: Fast Binary .npy (Google Colab ready)
+
+--- PHASE 4: THE DUAL-ENGINE AI ---
+[ ] Logic: Parallel Streaming vs Context Switching
+[ ] Engine A (Macro): ST-GCN Fall Detection
+    - Trajectories to detect: Trip, Slip, Faint, Salami-style
+    - Negative labels: Jumping, Picking up object, Sitting fast
+[ ] Engine B (Micro): Mamba SSM Respiration
+    - Monitor: Periodic Phase Shift in Central Subcarriers
+    - Output: Breath-per-minute (BPM) + Apnea Warning
+[ ] Adaptive Logic: GRL Domain Adversarial Tuning (Environment Blindness)
+[ ] Multi-Participant: Train with Person A, Test with Person B
+
+--- PHASE 5: SCIENTIFIC VALIDATION ---
+[ ] Metric 1: Confusion Matrix (Sensitivity & Specificity)
+[ ] Metric 2: MAE/RMSE for respiration error vs Clinical Reference
+[ ] Metric 3: Environment Drift - F1-score drop across 3 rooms
+[ ] Ground Truth: Synchronized Video/ARITimer for auto-labeling
+[ ] Stress Test: 5-Hour Continuous 16-link stability
+[ ] Scientific Report: Graphs, FFT Spectrograms, and Loss Curves
+
+--- PHASE 6: THE "WOW FACTOR" (LIVE DEMO) ---
+[ ] Real-time Dashboard: Live 16-link heatmap visualization
+[ ] Instant Alert: 100ms "FALL DETECTED" notification UI
+[ ] Breath Wave: Smooth real-time plotter for respiration
+[ ] Deployment Rig: Portable, 5-minute setup time for judges
+[ ] Final PDF Submission for SMA Darma Yudha 🦅

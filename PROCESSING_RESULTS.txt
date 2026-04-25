@@ -1,0 +1,14 @@
+WIGARUDA SIGNAL PROCESSING RESULTS
+Source: csi_data_10min.csv
+Packets: 5000
+Subcarriers: 64
+Duration: 56.6s
+Rate: 88.3 pkt/s
+
+MAGNITUDE STABILITY:
+  SC10: Mean=17.71, StdDev=2.63, Stability=85.1%
+  SC32: Mean=7.31, StdDev=1.21, Stability=83.5%
+  SC50: Mean=13.43, StdDev=2.05, Stability=84.7%
+
+SFO Phase Slope: avg=0.000952 rad/sc
+Pipeline: Baseline Sub -> SFO Correction -> Done

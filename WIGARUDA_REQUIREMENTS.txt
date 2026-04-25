@@ -1,0 +1,44 @@
+# WiGaruda Practical Requirement Checklist
+
+You don't need NASA, but you do need a professional "Data Science" setup. Here is the realistic breakdown for the 16-link system.
+
+## 1. Data Storage (The "Disk" Reality)
+You mentioned 2TB Google Drive. You actually need **reliable speed**, not just space.
+
+- **Storage Estimate**: 
+  - 1 Hour of 16-Link Data (Binary) $\approx$ **750 MB**.
+  - 1 Hour of 16-Link Data (CSV Text) $\approx$ **5.0 GB**.
+- **Requirement**: A fast **SSD** on your laptop. Do NOT log directly to a slow HDD or a SD card.
+- **Cloud**: A free **Google Drive (15GB)** is enough for your "Final Trained Model" and "Cleansed Dataset," but you need a local hard drive for the raw recordings.
+
+## 2. Computing Power (The "Brain")
+You do NOT need a supercomputer.
+
+- **For Collection**: Any modern laptop (Intel i5/Ryzen 5 + 8GB RAM) can handle 4 serial ports at the same time.
+- **For Training (AI)**:
+  - **The Requirement**: A **GPU with at least 8GB VRAM** (like an NVIDIA RTX 3060 or better).
+  - **The Alternative**: **Google Colab Pro** ($10/month). This gives you access to an A100 or L4 GPU which is faster than most home computers and perfect for training WiGaruda.
+
+## 3. Hardware Connectivity (The "Cable" Problem)
+This is the most common physical failure point.
+
+- **USB Ports**: You need **4 physical USB ports** on your laptop. 
+- **The Hub**: If you use a USB Hub, it MUST be a **Powered USB 3.0 Hub**. A cheap, unpowered hub will crash when 4 ESP32s try to pull power and stream data at 2,000,000 baud simultaneously.
+- **Cables**: Use short (under 1 meter) shielded USB cables. Long cables will cause "Serial Noise" at 2M baud.
+
+## 4. Software Stack
+- **OS**: Windows (which you have) or Linux (better for serial performance).
+- **Python**: 3.10+ with `multiprocessing` support.
+- **Libraries**: `NumPy` (for math), `PyTorch` (for the ST-GCN/Mamba), and `Serial`.
+
+---
+
+## 🏁 Summary: What to buy/get?
+1.  **5x ESP32** (1 TX, 4 RX) + **3x ESP-01** (TX). (As you planned).
+2.  **Powered USB Hub** (To connect the 4 RX boards).
+3.  **Google Colab Pro Subscription** (For the 2 weeks you spend training the AI).
+4.  **100GB of Free SSD Space**.
+
+**No NASA required.** Just a solid powered USB hub and a GPU in the cloud.
+
+Ready to start the first piece of "Full Mesh" code?

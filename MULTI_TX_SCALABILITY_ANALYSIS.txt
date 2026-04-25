@@ -1,0 +1,61 @@
+# Deep Analysis: 4-Transmitter CSI Scalability
+
+Transitioning from a 1-Transmitter (Point-to-Point) system to a 4-Transmitter (Sensing Matrix) system is a significant architectural jump. Here is a breakdown based on hardware limits and multi-node Wi-Fi research.
+
+## 1. The Mathematical "Death Zone" (UART Bottleneck)
+
+As you scale, the biggest threat is not the Wi-Fi—it is the **USB cable**.
+
+- **Current Config**: 1 Transmitter @ 100Hz = ~87 pkts/s logged.
+- **Data Size**: Each 192-subcarrier packet is ~400 bytes.
+- **Math**: $87 \text{ pkts/s} \times 400 \text{ bytes} \approx 34,800 \text{ bytes/s}$.
+- **Baud Limit**: 921,600 baud $\approx 92,160 \text{ bytes/s}$ (including overhead).
+
+> [!WARNING]
+> **The 4x Problem**: Running 4 transmitters at 100Hz would require $34,800 \times 4 = 139,200 \text{ bytes/s}$. This **exceeds** the 921,600 baud limit by ~50%. Your serial data will corrupt or lag.
+
+### Solutions to the Bottleneck:
+- **Strategy A**: Drop the sampling rate to **20Hz** per transmitter.
+- **Strategy B**: Increase Baud rate to **2,000,000** (requires expensive USB-UART cables for stability).
+- **Strategy C**: Use **one Receiver PER transmitter** (4 Receivers, 4 USB ports on PC).
+
+---
+
+## 2. Technical Requirements: What You Need
+
+To move from 1 to 4 transmitters, you must change your **Communication Logic**:
+
+### A. The "Sniffer" Approach (Passive)
+Instead of Board A connecting to Board B (Managed Mode), Board A sits in **Promiscuous Mode**.
+- **Requirement**: All 4 Transmitters must be on **Channel 6**.
+- **Protocol**: Transmitters send "Mock-UDP" 11n packets.
+- **Advantage**: Receiver can hear all 4 without "connecting" to them.
+- **Disadvantage**: No error correction; you will lose packets if two transmitters shout at the same time.
+
+### B. The "ESP-NOW" approach
+Use Espressif’s low-latency protocol.
+- **Requirement**: Custom packet fragmentation (CSI raw data is larger than the 250-byte ESP-NOW limit).
+- **Advantage**: No connection overhead; extremely fast.
+
+---
+
+## 3. The Sensing Matrix: What It Can Do
+
+| Nodes | Capabilities | Visual Analogy |
+| :--- | :--- | :--- |
+| **1 TX (Current)** | Magnitude shifts, human presence detection. | Like a 1D shadow. |
+| **2 TX** | 2D Cross-section. Can distinguish between people in two zones. | Like a 2D floor plan. |
+| **4 TX** | **3D Localization**. Can triangulate the $(x, y, z)$ position of a person. | Like a 3D camera. |
+
+---
+
+## 4. Final Verdict & Roadmap
+
+**Can it work?** Yes. 
+**Is it easy?** No, it requires moving from "Mainstream Wi-Fi Connection" to "Low-Level Sniffing."
+
+### My Recommended Roadmap for you:
+1. **The UART Prep**: Experiment with 2,000,000 baud on your current Board A. If it stays stable for 10 minutes, you can scale.
+2. **The Sniffer Shift**: I would rewrite your Receiver to use a "MAC Filter." Currently, it only listens to Board B. We would update the code to:
+   - `if (sender_mac == TX1 || sender_mac == TX2 || sender_mac == TX3 || sender_mac == TX4) { dump_csi(); }`
+3. **Hardware**: You will need 4 power supplies (Power banks are best to avoid phase noise overlap).

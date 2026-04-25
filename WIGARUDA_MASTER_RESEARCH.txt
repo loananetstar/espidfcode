@@ -1,0 +1,69 @@
+# WiGaruda Master Research Compendium: Deep Technical Analysis
+
+This document serves as the complete theoretical foundation for the WiGaruda project (SMA Darma Yudha). It bridges the gap between raw hardware signals and high-level AI prediction.
+
+---
+
+## 1. Physics Layer: The "Legacy-Unified" Modulation
+To ensure stability across the ESP-01 and ESP32 nodes, WiGaruda standardizes on **IEEE 802.11g (OFDM)**.
+
+### Subcarrier Mapping (64-FFT)
+- **Total Subcarriers**: 64
+- **Used Subcarriers**: 52
+  - **Data Subcarriers (48)**: Indices $[-26:-22, -20:-8, -6:-1, 1:6, 8:20, 22:26]$. These carry the encoded motion data.
+  - **Pilot Subcarriers (4)**: Indices $\pm 7$ and $\pm 21$. Fixed reference signals used for Frequency Offset Correction.
+- **Null Subcarriers (12)**:
+  - **DC Null (1)**: Index $0$. Prevents local oscillator leakage.
+  - **Guard Nulls (11)**: Edge protection to prevent Inter-Channel Interference (ICI).
+
+---
+
+## 2. Signal Purification: SAGE Algorithm
+Space-Alternating Generalized Expectation-Maximization (SAGE) is used to deconvolve the complex multipath environment.
+
+### The Mathematical Cycle:
+1.  **E-Step (Estimation)**: For each path $l$ of $L$ total paths:
+    $$y_l^{res}(t) = y(t) - \sum_{k \neq l} \hat{s}(t; \boldsymbol{\theta}_k)$$
+    We subtract all currently estimated paths to isolate a "clean" signal for the $l$-th path.
+2.  **M-Step (Maximization)**: Update the Physical Parameters $\boldsymbol{\theta}_l = [\alpha, \tau, \phi]$ (Amplitude, Time-of-Flight, Angle-of-Arrival).
+    $$\hat{\boldsymbol{\theta}}_l = \arg \max_{\boldsymbol{\theta}_l} \|z_l(t) - s(t; \boldsymbol{\theta}_l)\|^2$$
+    This iterative refinement isolates the **Dynamic Human Reflection** from the **Static Wall Reflection**.
+
+---
+
+## 3. Spatial Intelligence: ST-GCN Graph Topology
+The 4 ESP32 Receivers are mapped as nodes in a graph $G = (V, E)$.
+
+- **Nodes (V)**: The 4 physical sensor locations.
+- **Edges (E)**: Weighted by the **Signal Correlation** between receiver pairs. If RX-1 and RX-2 see the same fluctuation, the edge weight increases.
+- **Graph Convolution**:
+    $$X^{(l+1)} = \sigma(D^{-1/2} \tilde{A} D^{-1/2} X^{(l)} W^{(l)})$$
+    This allows the AI to see the "Shadow" across multiple angles, crucial for distinguishing a "Fall" (3-node surge) from a "Walk" (sequential-node passage).
+
+---
+
+## 4. Periodic Modeling: Mamba SSM (State Space Model)
+For **Respiration Sensing**, WiGaruda replaces traditional LSTMs with **Selective SSMs (Mamba)**.
+
+### Why Mamba?
+- **Linear Complexity**: $O(N)$ vs the $O(N^2)$ of Transformers. Essential for 10-minute long monitoring sessions.
+- **Selective Gating**: Mamba dynamically chooses which subcarrier noise to "forget" and which periodic breath rhythm to "remember" using the $\mathbf{B}$ and $\mathbf{C}$ selection matrices.
+    $$\dot{h}(t) = \mathbf{A}h(t) + \mathbf{B}(x)x(t)$$
+    $$y(t) = \mathbf{C}(x)h(t)$$
+
+---
+
+## 5. Domain Independence: Adversarial Training (GRL)
+To make the system work in any room (Lab vs Clinic), we implement a **Gradient Reversal Layer (GRL)**.
+
+### The Adversarial Minimax:
+The AI is split into a **Feature Extractor** and a **Domain Classifier**.
+- **Forward Pass**: Classifier predicts which room the data is from.
+- **Backward Pass (GRL)**: The gradient is flipped ($-\lambda$). 
+    $$\theta_{extractor} \leftarrow \theta_{extractor} - \eta \cdot \left( \nabla L_{activity} - \lambda \nabla L_{room} \right)$$
+    This forces the Feature Extractor to "delete" any information specifically about the room's furniture, keeping only the human movement features.
+
+---
+
+## 🏁 Summary for SMA Darma Yudha
+WiGaruda is a system that **purifies physics** (SAGE), **understands space** (ST-GCN), and **remembers time** (Mamba) while being **geometrically blind** (GRL). This makes it one of the most robust Wi-Fi sensing proposals currently in development.
